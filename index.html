@@ -1,0 +1,64 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Brankas Data Pribadi</title>
+<style>:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem}button{font:inherit;padding:.6rem 1rem;margin:.25rem .25rem .25rem 0}#data{border:2px solid green;padding:1rem}li{font-size:.85rem}</style></head><body>
+<h1>Brankas Data Pribadi</h1><p>Masuk tanpa kata sandi: passkey + sidik jari.</p>
+<button id="reg">Daftarkan pemilik</button><button id="in">Masuk</button><p id="msg" role="status"></p>
+<h2>7 pemeriksaan</h2><ol id="cek"></ol>
+<div id="data" hidden><b>Data pribadi (contoh)</b><p>Catatan rahasia milik pemilik.</p><button id="out">Keluar</button></div>
+<h2>Log aktivitas</h2><ul id="log"></ul>
+<script>
+// Simulasi: verifikasi berjalan di browser. Pada sistem nyata wajib di server.
+const $=id=>document.getElementById(id), KEY='pemilik';
+let fails=0, timer;
+const rnd=()=>crypto.getRandomValues(new Uint8Array(32));
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))}catch{return null}};
+function note(t){$('msg').textContent=t;const li=document.createElement('li');li.textContent=new Date().toLocaleTimeString('id-ID')+' - '+t;$('log').prepend(li)}
+const NAMA=['Koneksi aman (HTTPS)','Pemilik terdaftar di browser ini','Passkey milik pemilik','Verifikasi pengguna (sidik jari, wajah, atau PIN)','Tantangan acak cocok','Alamat web asli','Tanda tangan digital sah'];
+const hasil=Array(7).fill('⏳');
+function draw(){$('cek').replaceChildren(...NAMA.map((n,i)=>{const li=document.createElement('li');li.textContent=hasil[i]+' '+n;return li}))}
+function cek(i,ok){hasil[i]=ok?'✅':'❌';draw();return ok}
+function reset(){hasil.fill('⏳');draw()}
+draw();
+function lock(t){clearTimeout(timer);$('data').hidden=true;if(t)note(t)}
+function ready(){if(!window.isSecureContext||!window.PublicKeyCredential){note('Ditolak: buka lewat HTTPS atau localhost di browser yang mendukung passkey.');return false}return true}
+$('reg').onclick=async()=>{
+ if(!ready())return;
+ if(load())return note('Ditolak: pemilik sudah terdaftar, pendaftaran ditutup.');
+ try{
+  const c=await navigator.credentials.create({publicKey:{challenge:rnd(),rp:{name:'Brankas'},user:{id:rnd(),name:'pemilik',displayName:'Pemilik'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{userVerification:'required',residentKey:'preferred'}}});
+  localStorage.setItem(KEY,JSON.stringify({id:b64(c.rawId),pk:b64(c.response.getPublicKey()),alg:c.response.getPublicKeyAlgorithm()}));
+  note('Pemilik berhasil didaftarkan.');
+ }catch(e){note('Pendaftaran gagal atau dibatalkan.')}
+};
+// Tanda tangan ES256 berformat DER, Web Crypto butuh r||s (64 byte)
+function derToRaw(d){const out=new Uint8Array(64);let i=2;for(const off of [0,32]){const len=d[i+1];let v=d.slice(i+2,i+2+len);i+=2+len;while(v.length>32)v=v.slice(1);out.set(v,off+32-v.length)}return out}
+async function verify(a,u,challenge){
+ const r=a.response, cd=JSON.parse(new TextDecoder().decode(r.clientDataJSON)), ad=new Uint8Array(r.authenticatorData);
+ if(!cek(2,b64(a.rawId)===u.id))return false;
+ const rp=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(location.hostname)));
+ if(!cek(3,(ad[32]&5)===5))return false; // hadir + terverifikasi
+ if(!cek(4,cd.type==='webauthn.get'&&b64(unb64(cd.challenge))===b64(challenge)))return false;
+ if(!cek(5,cd.origin===location.origin&&b64(ad.slice(0,32))===b64(rp)))return false;
+ const h=new Uint8Array(await crypto.subtle.digest('SHA-256',r.clientDataJSON));
+ const signed=new Uint8Array([...ad,...h]), es=u.alg===-7;
+ const key=await crypto.subtle.importKey('spki',unb64(u.pk),es?{name:'ECDSA',namedCurve:'P-256'}:{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+ const sig=new Uint8Array(r.signature);
+ return cek(6,await crypto.subtle.verify(es?{name:'ECDSA',hash:'SHA-256'}:'RSASSA-PKCS1-v1_5',key,es?derToRaw(sig):sig,signed));
+}
+$('in').onclick=async()=>{
+ if(!ready())return;
+ const u=load();
+ if(fails>=3)return note('Akses diblokir.');
+ if(!u)return note('Belum ada pemilik terdaftar.');
+ lock();reset();cek(0,window.isSecureContext);cek(1,true);
+ try{
+  const challenge=rnd();
+  const a=await navigator.credentials.get({publicKey:{challenge,userVerification:'required',allowCredentials:[{type:'public-key',id:unb64(u.id)}]}});
+  if(!await verify(a,u,challenge))throw 0;
+  fails=0;$('data').hidden=false;note('Akses diterima. Sesi 60 detik.');
+  timer=setTimeout(()=>lock('Sesi berakhir.'),60000);
+ }catch(e){if(!hasil.includes('❌'))cek(3,false);fails++;note(fails>=3?'Gagal 3 kali: akses diblokir.':'Ditolak. Sisa percobaan: '+(3-fails))}
+};
+$('out').onclick=()=>lock('Keluar.');
+</script></body></html>
